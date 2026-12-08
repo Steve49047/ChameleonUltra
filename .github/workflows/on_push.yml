@@ -1,102 +1,49 @@
-name: Push handler
+name: Build 100-slot firmware
 
 on:
   push:
+    branches: ["main", "100slot"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: push-${{ github.ref }}
+  group: 100slot-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  firmware_pipeline:
-    name: Build Firmware
-    permissions:
-      packages: write
-      contents: read
-    uses: ./.github/workflows/build_firmware.yml
-  client_pipeline:
-    name: Build Firmware
-    permissions:
-      contents: read
-    uses: ./.github/workflows/build_client.yml
-  create_dev_release:
-    permissions:
-      contents: write
-    name: Create dev pre-release with artifacts
+  build_firmware:
+    name: Build Chameleon Ultra 100-slot firmware
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
-    needs:
-      - firmware_pipeline
-      - client_pipeline
-    steps:
-      - name: Check out the repo
-        uses: actions/checkout@v7
-      - name: Download release artifacts
-        uses: actions/download-artifact@v8
-        with:
-          pattern: release-artifacts-*
-          merge-multiple: true
-          path: release-artifacts
-      - name: Upload to dev release
-        uses: softprops/action-gh-release@v3
-        with:
-          body: |
-            Auto-Generated DFU packages from latest `main` commit.
-            For development purposes only. 
-            These are not tested, here be dragons.
-            Built from commit ${{ github.sha }}
-          tag_name: dev
-          name: Development release
-          draft: false
-          prerelease: true
-          target_commitish: ${{ github.sha }}
-          generate_release_notes: true
-          files: release-artifacts/*
-      - name: Fix up release tag
-        run: |
-          git tag -f dev
-          git push origin refs/tags/dev --force
-  create_release:
-    permissions:
-      contents: write
-    name: Create tagged release with artifacts
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs:
-      - firmware_pipeline
-      - client_pipeline
     steps:
       - name: Check out the repo
         uses: actions/checkout@v7
         with:
-          persist-credentials: false
-      - name: Download release artifacts
-        uses: actions/download-artifact@v8
-        with:
-          pattern: release-artifacts-*
-          merge-multiple: true
-          path: release-artifacts
-      - name: Upload to tagged release
-        uses: softprops/action-gh-release@v3
-        with:
-          body: |
-            Auto-Generated DFU packages for Release ${{ github.ref_name }}
-            Built from commit ${{ github.sha }}
-          name: Release ${{ github.ref_name }}
-          draft: false
-          target_commitish: ${{ github.sha }}
-          generate_release_notes: true
-          append_body: true
-          files: release-artifacts/*
+          fetch-depth: 0
 
-  start_feature_freeze:
-    name: Start the next PR review cycle
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: create_release
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
-    uses: ./.github/workflows/pr_review_cycle.yml
-    with:
-      start_feature_freeze: true
+      - name: Build firmware toolchain image
+        run: docker build -t chameleon-fw-builder firmware
+
+      - name: Build firmware (ultra)
+        run: |
+          docker run --rm -v "$PWD":/workdir -e CURRENT_DEVICE_TYPE=ultra \
+            chameleon-fw-builder firmware/build.sh
+
+      - name: Fix object ownership
+        run: sudo chown -R "$USER":"$USER" firmware/objects
+
+      - name: Show build results
+        run: |
+          ls -l firmware/objects
+          sha256sum firmware/objects/*.zip || true
+
+      - name: Upload DFU / HEX artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: chameleon-ultra-100slot
+          path: |
+            firmware/objects/*.zip
+            firmware/objects/*.hex
+          if-no-files-found: error
+          retention-days: 14

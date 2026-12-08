@@ -78,7 +78,11 @@ void tag_mode_enter(void) {
 void light_up_by_slot(void) {
     uint32_t *led_pins = hw_get_led_array();
     // The current lighting logic has not changed very much, so we only need to light up the specified lamp for the time being.
+    // There are only RGB_LIST_NUM LEDs, so fold higher slot numbers onto the LED ring.
     uint8_t slot = tag_emulation_get_slot();
+    if (RGB_LIST_NUM > 0) {
+        slot %= RGB_LIST_NUM;
+    }
     for (int i = 0; i < RGB_LIST_NUM; i++) {
         if (i == slot) {
             nrf_gpio_pin_set(led_pins[i]);
@@ -94,7 +98,14 @@ void light_up_by_slot(void) {
 void apply_slot_change(uint8_t slot_now, uint8_t slot_new) {
     uint8_t color_now = get_color_by_slot(slot_now);
     uint8_t color_new = get_color_by_slot(slot_new);
-    rgb_marquee_slot_switch(slot_now, color_now, slot_new, color_new);
+    // Map the (possibly large) slot index onto the physical LED ring.
+    uint8_t led_now = slot_now;
+    uint8_t led_new = slot_new;
+    if (RGB_LIST_NUM > 0) {
+        led_now %= RGB_LIST_NUM;
+        led_new %= RGB_LIST_NUM;
+    }
+    rgb_marquee_slot_switch(led_now, color_now, led_new, color_new);
 }
 
 /**

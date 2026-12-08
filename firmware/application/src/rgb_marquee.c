@@ -399,6 +399,9 @@ void rgb_marquee_sweep_fade(uint8_t color, uint8_t dir, uint8_t end, uint8_t sta
 //start Start the lamp position
 //stop Stop lamp position
 void rgb_marquee_sweep_from_to(uint8_t color, uint8_t start, uint8_t stop) {
+    if ((start >= 8) && (RGB_LIST_NUM > 0)) {
+        start %= RGB_LIST_NUM;
+    }
     int8_t setled = start;
     uint32_t *led_pins = hw_get_led_array();
     //Set the brightness
@@ -540,6 +543,9 @@ void rgb_marquee_usb_idle(void) {
 
 void rgb_marquee_symmetric_out(uint8_t color, uint8_t slot) {
     uint32_t *led_pins = hw_get_led_array();
+    if (RGB_LIST_NUM > 0) {
+        slot %= RGB_LIST_NUM;
+    }
 
     //Adjust the color
     set_slot_light_color(color);
@@ -600,6 +606,9 @@ void rgb_marquee_symmetric_out(uint8_t color, uint8_t slot) {
 
 void rgb_marquee_symmetric_in(uint8_t color, uint8_t slot) {
     uint32_t *led_pins = hw_get_led_array();
+    if (RGB_LIST_NUM > 0) {
+        slot %= RGB_LIST_NUM;
+    }
 
     //Adjust the color
     set_slot_light_color(color);

@@ -1223,13 +1223,13 @@ static data_frame_tx_t *cmd_processor_get_active_slot(uint16_t cmd, uint16_t sta
 }
 
 static data_frame_tx_t *cmd_processor_get_slot_info(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
-    struct {
+    static struct {
         uint16_t hf_tag_type;
         uint16_t lf_tag_type;
-    } PACKED payload[8];
+    } PACKED payload[TAG_MAX_SLOT_NUM];
 
     tag_slot_specific_type_t tag_types;
-    for (uint8_t slot = 0; slot < 8; slot++) {
+    for (uint8_t slot = 0; slot < TAG_MAX_SLOT_NUM; slot++) {
         tag_emulation_get_specific_types_by_slot(slot, &tag_types);
         payload[slot].hf_tag_type = U16HTONS(tag_types.tag_hf);
         payload[slot].lf_tag_type = U16HTONS(tag_types.tag_lf);
@@ -1879,38 +1879,45 @@ static data_frame_tx_t *cmd_processor_get_slot_tag_nick(uint16_t cmd, uint16_t s
 }
 
 static data_frame_tx_t *cmd_processor_get_all_slot_nicks(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
-    uint8_t response_buffer[TAG_MAX_SLOT_NUM * 2 * 37]; // Max possible size: 8 slots * 2 sense types * (1 byte length + 36 bytes nick)
+    // The full nickname list for many slots can exceed the protocol's single-frame
+    // limit (NETDATA_MAX_DATA_LENGTH). Return as many *complete* slot pairs as fit.
+    static uint8_t response_buffer[NETDATA_MAX_DATA_LENGTH];
     uint16_t response_length = 0;
 
     for (uint8_t slot = 0; slot < TAG_MAX_SLOT_NUM; slot++) {
         uint8_t hf_buffer[36];
+        uint8_t lf_buffer[36];
+        uint8_t hf_name_len = 0;
+        uint8_t lf_name_len = 0;
+
         fds_slot_record_map_t hf_map_info;
         get_fds_map_by_slot_sense_type_for_nick(slot, TAG_SENSE_HF, &hf_map_info);
         uint16_t hf_buffer_length = sizeof(hf_buffer);
         bool hf_ret = fds_read_sync(hf_map_info.id, hf_map_info.key, &hf_buffer_length, hf_buffer);
-
-        if (hf_ret && hf_buffer_length > 0) {
-            response_buffer[response_length++] = hf_buffer[0];
-            for (uint8_t i = 1; i <= hf_buffer[0] && i < hf_buffer_length; i++) {
-                response_buffer[response_length++] = hf_buffer[i];
-            }
-        } else {
-            response_buffer[response_length++] = 0;
+        if (hf_ret && hf_buffer_length > 0 && hf_buffer[0] < hf_buffer_length) {
+            hf_name_len = hf_buffer[0];
         }
 
-        uint8_t lf_buffer[36];
         fds_slot_record_map_t lf_map_info;
         get_fds_map_by_slot_sense_type_for_nick(slot, TAG_SENSE_LF, &lf_map_info);
         uint16_t lf_buffer_length = sizeof(lf_buffer);
         bool lf_ret = fds_read_sync(lf_map_info.id, lf_map_info.key, &lf_buffer_length, lf_buffer);
+        if (lf_ret && lf_buffer_length > 0 && lf_buffer[0] < lf_buffer_length) {
+            lf_name_len = lf_buffer[0];
+        }
 
-        if (lf_ret && lf_buffer_length > 0) {
-            response_buffer[response_length++] = lf_buffer[0];
-            for (uint8_t i = 1; i <= lf_buffer[0] && i < lf_buffer_length; i++) {
-                response_buffer[response_length++] = lf_buffer[i];
-            }
-        } else {
-            response_buffer[response_length++] = 0;
+        uint16_t pair_length = (uint16_t)(1 + hf_name_len + 1 + lf_name_len);
+        if (response_length + pair_length > NETDATA_MAX_DATA_LENGTH) {
+            break;
+        }
+
+        response_buffer[response_length++] = hf_name_len;
+        for (uint8_t i = 1; i <= hf_name_len; i++) {
+            response_buffer[response_length++] = hf_buffer[i];
+        }
+        response_buffer[response_length++] = lf_name_len;
+        for (uint8_t i = 1; i <= lf_name_len; i++) {
+            response_buffer[response_length++] = lf_buffer[i];
         }
     }
 
@@ -2025,11 +2032,11 @@ static data_frame_tx_t *cmd_processor_mf1_set_field_off_do_reset(uint16_t cmd, u
 }
 
 static data_frame_tx_t *cmd_processor_get_enabled_slots(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
-    struct {
+    static struct {
         uint8_t enabled_hf;
         uint8_t enabled_lf;
-    } PACKED payload[8];
-    for (uint8_t slot = 0; slot < 8; slot++) {
+    } PACKED payload[TAG_MAX_SLOT_NUM];
+    for (uint8_t slot = 0; slot < TAG_MAX_SLOT_NUM; slot++) {
         payload[slot].enabled_hf = is_slot_enabled(slot, TAG_SENSE_HF);
         payload[slot].enabled_lf = is_slot_enabled(slot, TAG_SENSE_LF);
     }

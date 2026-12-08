@@ -32,6 +32,7 @@ NRF_LOG_MODULE_REGISTER();
 #include "bsp_time.h"
 #include "bsp_wdt.h"
 #include "dataframe.h"
+#include "delayed_reset.h"
 #include "battery_health.h"
 #include "fds_util.h"
 #include "hex_utils.h"
@@ -49,7 +50,15 @@ NRF_LOG_MODULE_REGISTER();
 
 // Defining soft timers
 APP_TIMER_DEF(m_button_check_timer); // Timer for button debounce
+APP_TIMER_DEF(m_button_combo_timer); // Timer for A+B / B+A button combos
 #define BATTERY_STATUS_DISPLAY_DURATION_MS  5000U
+#define BUTTON_COMBO_HOLD_MS                1000U
+
+// Button combo actions: press A then B to restart, press B then A to enter DFU.
+#define BUTTON_COMBO_NONE                   0U
+#define BUTTON_COMBO_RESTART                1U
+#define BUTTON_COMBO_DFU                    2U
+static uint8_t m_button_combo_action = BUTTON_COMBO_NONE;
 
 static uint32_t m_last_btn_press = 0;
 
@@ -205,6 +214,36 @@ static void button_pin_handler(nrf_drv_gpiote_pin_t pin, nrf_gpiote_polarity_t a
     }
 }
 
+/** @brief Reset the chip into the DFU bootloader (same as the CLI command). */
+static void enter_dfu_mode(void) {
+#define BOOTLOADER_DFU_GPREGRET_MASK            (0xB0)
+#define BOOTLOADER_DFU_START_BIT_MASK           (0x01)
+#define BOOTLOADER_DFU_START    (BOOTLOADER_DFU_GPREGRET_MASK | BOOTLOADER_DFU_START_BIT_MASK)
+    APP_ERROR_CHECK(sd_power_gpregret_clr(0, 0xffffffff));
+    APP_ERROR_CHECK(sd_power_gpregret_set(0, BOOTLOADER_DFU_START));
+    nrf_pwr_mgmt_shutdown(NRF_PWR_MGMT_SHUTDOWN_GOTO_DFU);
+    // Should never return.
+    while (1) __NOP();
+}
+
+/** @brief Fire the pending button combo if both buttons are still held. */
+static void timer_button_combo_event_handle(void *arg) {
+    (void)arg;
+    if ((nrf_gpio_pin_read(BUTTON_1) != 1) || (nrf_gpio_pin_read(BUTTON_2) != 1)) {
+        m_button_combo_action = BUTTON_COMBO_NONE;
+        return;
+    }
+    uint8_t action = m_button_combo_action;
+    m_button_combo_action = BUTTON_COMBO_NONE;
+    if (action == BUTTON_COMBO_RESTART) {
+        NRF_LOG_INFO("BUTTON combo A+B: restart");
+        delayed_reset(50);
+    } else if (action == BUTTON_COMBO_DFU) {
+        NRF_LOG_INFO("BUTTON combo B+A: enter DFU");
+        enter_dfu_mode();
+    }
+}
+
 /** @brief Button anti-shake timer
  * @param None
  * @return None
@@ -221,6 +260,28 @@ static void timer_button_event_handle(void *arg) {
 
     // Check here if the current GPIO is at the pressed level
     if (nrf_gpio_pin_read(pin) == 1) {
+        // Button combos, always available and independent of the per-button settings:
+        //   hold A then press B (A+B) => restart the device
+        //   hold B then press A (B+A) => enter the DFU bootloader
+        // The action fires only after both buttons were held for BUTTON_COMBO_HOLD_MS.
+        if (m_button_combo_action == BUTTON_COMBO_NONE) {
+            if ((pin == BUTTON_1) && (nrf_gpio_pin_read(BUTTON_2) == 1)) {
+                m_button_combo_action = BUTTON_COMBO_RESTART;
+            } else if ((pin == BUTTON_2) && (nrf_gpio_pin_read(BUTTON_1) == 1)) {
+                m_button_combo_action = BUTTON_COMBO_DFU;
+            }
+            if (m_button_combo_action != BUTTON_COMBO_NONE) {
+                NRF_LOG_INFO("BUTTON combo detected: %d", m_button_combo_action);
+                m_is_a_btn_press = false;
+                m_is_b_btn_press = false;
+                m_is_a_btn_release = false;
+                m_is_b_btn_release = false;
+                app_timer_stop(m_button_combo_timer);
+                app_timer_start(m_button_combo_timer, APP_TIMER_TICKS(BUTTON_COMBO_HOLD_MS), NULL);
+                return;
+            }
+        }
+
         if (pin == BUTTON_1) {
             // If button is disabled, we can't dispatch key event.
             if (settings_get_button_press_config('b') != SettingsButtonDisable) {
@@ -239,6 +300,11 @@ static void timer_button_event_handle(void *arg) {
     }
 
     if (nrf_gpio_pin_read(pin) == 0) {
+        // Abort a pending combo as soon as either button is released.
+        if (m_button_combo_action != BUTTON_COMBO_NONE) {
+            app_timer_stop(m_button_combo_timer);
+            m_button_combo_action = BUTTON_COMBO_NONE;
+        }
         uint32_t now = app_timer_cnt_get();
         uint32_t ticks = app_timer_cnt_diff_compute(now, m_last_btn_press);
 
@@ -279,6 +345,10 @@ static void button_init(void) {
 
     // Non-exact timer for initializing button anti-shake
     err_code = app_timer_create(&m_button_check_timer, APP_TIMER_MODE_SINGLE_SHOT, timer_button_event_handle);
+    APP_ERROR_CHECK(err_code);
+
+    // One-shot timer used for the A+B (restart) / B+A (DFU) button combos
+    err_code = app_timer_create(&m_button_combo_timer, APP_TIMER_MODE_SINGLE_SHOT, timer_button_combo_event_handle);
     APP_ERROR_CHECK(err_code);
 
     // Configure SENSE mode, select false for sense configuration
@@ -472,7 +542,11 @@ static void check_wakeup_src(void) {
      */
 
     uint8_t slot = tag_emulation_get_slot();
-    uint8_t dir = slot > 3 ? 1 : 0;
+    uint8_t slot_led = slot;
+    if (RGB_LIST_NUM > 0) {
+        slot_led %= RGB_LIST_NUM;
+    }
+    uint8_t dir = slot_led > 3 ? 1 : 0;
     uint8_t color = get_color_by_slot(slot);
 
     if (m_reset_source & NRF_POWER_RESETREAS_OFF_MASK) {
@@ -484,11 +558,11 @@ static void check_wakeup_src(void) {
         if (animation_config == SettingsAnimationModeFull) {
             rgb_marquee_sweep_to(color, !dir, 11);
             rgb_marquee_sweep_to(color, dir, 11);
-            rgb_marquee_sweep_to(color, !dir, dir ? slot : 7 - slot);
+            rgb_marquee_sweep_to(color, !dir, dir ? slot_led : 7 - slot_led);
         } else if (animation_config == SettingsAnimationModeMinimal) {
-            rgb_marquee_sweep_to(color, !dir, dir ? slot : 7 - slot);
+            rgb_marquee_sweep_to(color, !dir, dir ? slot_led : 7 - slot_led);
         } else if (animation_config == SettingsAnimationModeSymmetric) {
-            rgb_marquee_symmetric_out(color, slot);
+            rgb_marquee_symmetric_out(color, slot_led);
         } else {
             set_slot_light_color(color);
         }
@@ -521,9 +595,9 @@ static void check_wakeup_src(void) {
         uint8_t animation_config = settings_get_animation_config();
         if (animation_config == SettingsAnimationModeFull) {
             // In the case of field wake-up, only one round of RGB is swept as the power-on animation
-            rgb_marquee_sweep_to(color, !dir, dir ? slot : 7 - slot);
+            rgb_marquee_sweep_to(color, !dir, dir ? slot_led : 7 - slot_led);
         } else if (animation_config == SettingsAnimationModeSymmetric) {
-            rgb_marquee_symmetric_out(color, slot);
+            rgb_marquee_symmetric_out(color, slot_led);
         } else {
             set_slot_light_color(color);
         }
@@ -698,6 +772,9 @@ static void show_battery(void) {
 }
 
 static void play_power_on_animation(uint8_t slot, uint8_t dir, uint8_t color) {
+    if (RGB_LIST_NUM > 0) {
+        slot %= RGB_LIST_NUM;
+    }
     uint8_t animation_config = settings_get_animation_config();
     if (animation_config == SettingsAnimationModeFull) {
         rgb_marquee_sweep_to(color, !dir, 11);

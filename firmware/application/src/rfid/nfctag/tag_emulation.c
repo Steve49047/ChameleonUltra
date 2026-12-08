@@ -491,6 +491,16 @@ static void tag_emulation_migrate_slot_config(void) {
              */
 
             tag_emulation_save_config();
+        case 8:
+            // v8 -> v9 only extends the slot array (8 -> 100 slots). The existing
+            // 8 slots keep the same layout; unused slots are already zeroed.
+            // The guard avoids running this again after the v0..v7 migration above
+            // (which already sets version to TAG_SLOT_CONFIG_CURRENT_VERSION).
+            if (slotConfig.version == 8) {
+                NRF_LOG_INFO("Migrating slotConfig v8 -> v9 (extended slot count)...");
+                slotConfig.version = TAG_SLOT_CONFIG_CURRENT_VERSION;
+                tag_emulation_save_config();
+            }
         case TAG_SLOT_CONFIG_CURRENT_VERSION:
             break;
         default:

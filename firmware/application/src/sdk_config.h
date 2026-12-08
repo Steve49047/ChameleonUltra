@@ -6761,7 +6761,10 @@
 // <i> The total amount of flash memory that is used by FDS amounts to @ref FDS_VIRTUAL_PAGES * @ref FDS_VIRTUAL_PAGE_SIZE * 4 bytes.
 
 #ifndef FDS_VIRTUAL_PAGES
-#define FDS_VIRTUAL_PAGES 22
+// 56 virtual pages (56 * 8 KiB = 448 KiB) to store the data of up to 100 slots.
+// FDS is placed directly below the bootloader (0xF3000); the application must
+// stay below FDS start (0x83000), which leaves a large safety margin.
+#define FDS_VIRTUAL_PAGES 56
 #endif
 
 // <o> FDS_VIRTUAL_PAGE_SIZE  - The size of a virtual flash page.
