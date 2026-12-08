@@ -10,8 +10,8 @@
 #include "utils.h"
 
 // Card slots. Each slot can emulate one HF (IC) card and one LF (ID) card.
-// 100 slots => up to 100 IC + 100 ID cards at the same time.
-#define TAG_MAX_SLOT_NUM 100
+// 3 slots => up to 3 IC + 3 ID cards at the same time.
+#define TAG_MAX_SLOT_NUM 3
 
 extern bool g_is_tag_emulating;
 
@@ -47,8 +47,8 @@ typedef struct {
  * 4 bytes a word, keep in mind the entire word alignment
  */
 #define TAG_SLOT_CONFIG_CURRENT_VERSION 9
-// Intended struct size, for static assert (4 + 100 * 8)
-#define TAG_SLOT_CONFIG_CURRENT_SIZE 804
+// Intended struct size, for static assert (4 + 3 * 8)
+#define TAG_SLOT_CONFIG_CURRENT_SIZE 28
 
 typedef struct {
     // Basic configuration
